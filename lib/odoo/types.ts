@@ -70,6 +70,28 @@ export type SelfOutboundCtx = {
 };
 
 /**
+ * Context for `aywaApply` — fully self-managed INBOUND for entities whose
+ * Odoo → aywa apply needs the live client or reverse relation resolution
+ * (e.g. an order's customer + line products). The mirror of SelfOutboundCtx.
+ */
+export type SelfInboundCtx = {
+  workspaceId: string;
+  client: OdooClient;
+  /** The Odoo record id being applied. */
+  odooId: number;
+  /**
+   * Resolve an Odoo record's id to its aywa local id, pulling that record into
+   * aywa first if it isn't linked yet (so applying an order auto-pulls its
+   * customer/products). Returns null when empty or not resolvable.
+   */
+  localIdForOdoo(entityType: string, odooId: number | null | undefined): Promise<string | null>;
+  /** The current OdooLink for this Odoo record, if any (by odooId). */
+  getLink(): Promise<OdooLinkRef | null>;
+  /** Persist the OdooLink (localId + content hash) after a successful upsert. */
+  saveLink(localId: string, contentHash: string): Promise<void>;
+};
+
+/**
  * One self-contained entity mapping (the extensibility seam). Add a new module
  * later by writing one of these and registering it in registry.ts — the sync
  * engine drives every mapper generically and never names a concrete entity.
@@ -113,6 +135,14 @@ export interface EntityMapper<TLocal = Record<string, unknown>> {
   pushOutbound?(ctx: SelfOutboundCtx, local: TLocal): Promise<void>;
   /** Odoo → local field mapping. Required unless pull is false. */
   fromOdoo?(rec: Record<string, unknown>): Partial<TLocal>;
+  /**
+   * Fully self-managed inbound for entities whose Odoo → aywa apply needs the
+   * client or reverse relation resolution (e.g. an order's customer + lines).
+   * Takes precedence over fromOdoo/aywaUpsert. Owns its echo-guard
+   * (getLink/saveLink) and writes. `rec` is the header from the pull
+   * search_read, or null when invoked by id (inbound webhook).
+   */
+  aywaApply?(ctx: SelfInboundCtx, rec: Record<string, unknown> | null): Promise<void>;
 
   // --- identity matching (dedup when no OdooLink exists yet) ---
   matchOdoo?(client: OdooClient, local: TLocal): Promise<number | null>;

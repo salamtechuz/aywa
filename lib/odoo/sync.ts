@@ -203,6 +203,38 @@ export async function applyFromOdoo(
   rec?: Record<string, unknown>,
 ): Promise<void> {
   const { workspaceId, client } = ctx;
+
+  // Self-managed inbound (e.g. orders): the mapper owns the whole apply,
+  // including line fetch, reverse relation resolution, echo-guard and link save.
+  if (mapper.aywaApply) {
+    await mapper.aywaApply(
+      {
+        workspaceId,
+        client,
+        odooId,
+        localIdForOdoo: (et, oid) => localIdForOdoo(workspaceId, client, et, oid),
+        getLink: async () => {
+          const l = await resolveLinkByOdoo(workspaceId, mapper.entityType, odooId);
+          return l
+            ? { localId: l.localId, odooId: l.odooId, contentHash: l.contentHash }
+            : null;
+        },
+        saveLink: (localId, contentHash) =>
+          upsertLink({
+            workspaceId,
+            entityType: mapper.entityType,
+            localId,
+            odooModel: mapper.odooModel,
+            odooId,
+            contentHash,
+            origin: "INBOUND",
+          }),
+      },
+      rec ?? null,
+    );
+    return;
+  }
+
   const { fromOdoo, aywaUpsert } = mapper;
   if (!fromOdoo || !aywaUpsert) return; // outbound-only entity — nothing to apply
   const record =
@@ -237,6 +269,27 @@ export async function applyFromOdoo(
     contentHash: hash,
     origin: "INBOUND",
   });
+}
+
+/**
+ * Resolve an Odoo record's id to its aywa local id for an inbound payload,
+ * pulling it into aywa first if it isn't linked yet. The inbound mirror of
+ * `odooIdForLocal`. Used by `aywaApply` (e.g. an order's customer/products).
+ */
+async function localIdForOdoo(
+  workspaceId: string,
+  client: OdooClient,
+  entityType: string,
+  odooId: number | null | undefined,
+): Promise<string | null> {
+  if (!odooId) return null;
+  const link = await resolveLinkByOdoo(workspaceId, entityType, odooId);
+  if (link) return link.localId;
+  const depMapper = registry.byEntityType(entityType);
+  if (!depMapper || depMapper.pull === false) return null; // can't pull this dependency
+  await applyFromOdoo({ workspaceId, client }, depMapper, odooId);
+  const after = await resolveLinkByOdoo(workspaceId, entityType, odooId);
+  return after?.localId ?? null;
 }
 
 /** Apply a single Odoo record by model name (used by the inbound webhook). */

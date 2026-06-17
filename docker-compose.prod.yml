@@ -56,6 +56,31 @@ services:
       sh -c "node_modules/.bin/prisma db push --skip-generate --accept-data-loss
       && node_modules/.bin/next start -H 0.0.0.0 -p 3000"
 
+  # Lightweight scheduler: polls the in-app cron endpoints on an interval.
+  # vercel.json crons do NOT run on the VPS, so this drives the Odoo -> aywa
+  # catch-up pull (and, once a day, recurring-invoices). Interval configurable
+  # via SYNC_INTERVAL (seconds, default 300).
+  cron:
+    image: curlimages/curl:latest
+    container_name: ${STACK:-erp-mini}-cron
+    restart: unless-stopped
+    depends_on:
+      - app
+    environment:
+      CRON_SECRET: ${CRON_SECRET:-}
+      SYNC_INTERVAL: ${SYNC_INTERVAL:-300}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >
+        echo "[aywa-cron] polling /api/cron/odoo-sync every $${SYNC_INTERVAL:-300}s";
+        i=0;
+        while true; do
+        sleep "$${SYNC_INTERVAL:-300}";
+        curl -fsS -m 90 -H "Authorization: Bearer $${CRON_SECRET}" http://app:3000/api/cron/odoo-sync >/dev/null 2>&1 || echo "[aywa-cron] odoo-sync failed";
+        i=$$((i + $${SYNC_INTERVAL:-300}));
+        if [ "$$i" -ge 86400 ]; then i=0; curl -fsS -m 120 -H "Authorization: Bearer $${CRON_SECRET}" http://app:3000/api/cron/recurring-invoices >/dev/null 2>&1 || echo "[aywa-cron] recurring-invoices failed"; fi;
+        done
+
   caddy:
     image: caddy:2-alpine
     container_name: ${STACK:-erp-mini}-caddy
